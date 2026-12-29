@@ -5,10 +5,16 @@
 
 package io.github.olyutorskii.quetexj;
 
+import java.awt.AWTEvent;
+import java.awt.Component;
 import java.awt.EventQueue;
+import java.awt.event.MouseEvent;
+import java.lang.ref.WeakReference;
 import javax.swing.BoundedRangeModel;
 import javax.swing.ButtonModel;
 import javax.swing.DefaultButtonModel;
+import javax.swing.JScrollBar;
+import javax.swing.JScrollPane;
 
 /**
  * Automatic tracker that always tracks last position of BoundedRangeModel.
@@ -19,7 +25,8 @@ import javax.swing.DefaultButtonModel;
  *
  * <p>Tracking mode switch is also supported
  * by special BoundedRangeModel operations.
- * (Just sliding knob to max manually)
+ * Sliding the knob to the end enables tracking.
+ * Scrolling away with the wheel or an arrow button stops tracking.
  */
 public class MaxTracker {
 
@@ -32,6 +39,12 @@ public class MaxTracker {
 
     /** Knob operation position when tracking-start . */
     private int trackStartPos;
+
+    /** Value before the next range change. */
+    private int lastValue;
+
+    /** A single gesture must not cancel tracking twice or retain its source. */
+    private WeakReference<AWTEvent> lastScroll = new WeakReference<>(null);
 
 
     /**
@@ -57,6 +70,7 @@ public class MaxTracker {
 
         this.rangeModel = rangeModel;
         this.trackModeModel = trackModeModel;
+        this.lastValue = rangeModel.getValue();
 
         this.rangeModel.addChangeListener(ev -> {
             eventBoundedRangeChanged();
@@ -236,9 +250,46 @@ public class MaxTracker {
     }
 
     /**
+     * Wheel and arrow steps may change the value without setting
+     * valueIsAdjusting. A value change alone may also come from HeightKeeper.
+     *
+     * @param event current event on the dispatch thread
+     * @return true for a wheel or arrow press on this model's scroll bar
+     */
+    private boolean isScrollInput(AWTEvent event) {
+        if (!(event instanceof MouseEvent)) return false;
+        if (event == this.lastScroll.get()) return false;
+
+        Component source = ((MouseEvent) event).getComponent();
+        if (event.getID() == MouseEvent.MOUSE_WHEEL
+                && source instanceof JScrollPane) {
+            JScrollPane pane = (JScrollPane) source;
+            return usesRangeModel(pane.getVerticalScrollBar())
+                    || usesRangeModel(pane.getHorizontalScrollBar());
+        }
+        return event.getID() == MouseEvent.MOUSE_PRESSED
+                && source != null && usesRangeModel(source.getParent());
+    }
+
+    /**
+     * Check whether a scroll bar controls this model.
+     *
+     * @param component possible scroll bar
+     * @return true if the scroll bar uses the tracked model
+     */
+    private boolean usesRangeModel(Component component) {
+        return component instanceof JScrollBar
+                && ((JScrollBar) component).getModel() == this.rangeModel;
+    }
+
+    /**
      * Receive ChangeListener event from BoundedRangeModel.
      */
     private void eventBoundedRangeChanged() {
+        int value = this.rangeModel.getValue();
+        final boolean movedBack = value < this.lastValue;
+        this.lastValue = value;
+
         if (isHandAdjusting()) {
             checkTrackingByKnob();
             return;
@@ -246,10 +297,17 @@ public class MaxTracker {
             resetTrackStartPos();
         }
 
-        if (isTrackingMode()) {
-            forceKnobTouchMax();
+        if (!isTrackingMode()) return;
+        if (movedBack && !isKnobTouchMax()) {
+            AWTEvent event = EventQueue.getCurrentEvent();
+            if (isScrollInput(event)) {
+                this.lastScroll = new WeakReference<>(event);
+                setTrackingMode(false);
+                return;
+            }
         }
 
+        forceKnobTouchMax();
         return;
     }
 
